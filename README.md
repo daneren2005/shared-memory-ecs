@@ -636,7 +636,7 @@ barrel: importing `createEntitySystemWorker` from `@daneren2005/shared-memory-ec
 `BaseWorld`, every system, their `@daneren2005/shared-memory-objects` dependencies - into the worker, even
 though a worker never runs any of it (easily ~20kb of dead code per worker). Import worker-side helpers from
 the `@daneren2005/shared-memory-ecs/worker` subpath instead. It exposes only what runs in a worker -
-`createEntitySystemWorker`, `createSystemWorker`, `createEntityWorker`, `addComponentWorker`,
+`createEntitySystemWorker`, `createSystemWorker`, their `createReadOnly*` variants, `createEntityWorker`, `addComponentWorker`,
 `removeComponentWorker`, `killEntityWorker`, `DEAD_INDEX`,
 `TYPE_INDEX` (plus the worker-relevant types) - so the bundle stays tiny:
 
@@ -656,6 +656,13 @@ or `killEntityWorker` should import them from `/worker` too. Type-only imports (
 A worker that creates entities or adds components passes your component registry as the third argument -
 `createEntitySystemWorker(self, shipUpdate, registry)` - so it has each component's `toBlock`. Only do this in
 workers that need it; it pulls the registry (and whatever it imports) into that worker's bundle.
+
+A worker that only reads shared memory can start with `createReadOnlyEntitySystemWorker(self, update)` (or
+`createReadOnlySystemWorker`) instead. It resolves component blocks, strings and the shared random stream straight
+from the buffers, so the worker's bundle leaves out `MemoryHeap` and the pools' allocator (about 25kb per worker).
+Its `world.heap` and `world.allocate` are undefined, so it cannot create entities, add components, or rebuild a
+heap-backed structure such as a spatial map. An update function that needs them can set `requiresHeap = true`, and
+the read-only helper then throws at startup instead of quietly running without them.
 
 ### Reading an entity's type in a worker
 

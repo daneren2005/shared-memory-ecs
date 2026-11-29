@@ -1,8 +1,8 @@
 import type BaseEntity from '../../entity';
 import type { ComponentMap } from '../../component-definition';
-import type MemoryComponent from '../../memory-component';
 import type { EntityUpdateComponents, UpdateEntityConfigObject } from '../entity-worker-system';
 import type { LoadQueryDelta, PackedEntities } from './entity-system-worker-message';
+import type { WorkerBlockSource } from './worker-memory';
 
 const ABSENT_COMPONENT = -1;
 
@@ -35,7 +35,7 @@ export function getPackedTransferables(packed: PackedEntities): Array<Transferab
 
 export function unpackEntities<T extends EntityUpdateComponents>(
 	packed: PackedEntities,
-	pools: { [name: string]: MemoryComponent },
+	pools: { [name: string]: WorkerBlockSource },
 ): Array<UpdateEntityConfigObject<T>> {
 	const names = Object.keys(packed.components) as Array<keyof T & string>;
 	const columns = names.map(name => packed.components[name]);
@@ -54,7 +54,7 @@ export function unpackEntities<T extends EntityUpdateComponents>(
 	return entities;
 }
 
-export function expandPackedAdded(delta: LoadQueryDelta, pools: { [name: string]: MemoryComponent }): void {
+export function expandPackedAdded(delta: LoadQueryDelta, pools: { [name: string]: WorkerBlockSource }): void {
 	if(delta.packedAdded) {
 		delta.added = unpackEntities(delta.packedAdded, pools);
 	}

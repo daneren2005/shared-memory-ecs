@@ -1,5 +1,5 @@
-import createEntitySystemWorker, { type EntitySystemWorkerScope } from './create-entity-system-worker';
-import type { ComponentDefinitionMap, ComponentMap } from '../../component-definition';
+import createEntitySystemWorker, { createReadOnlyEntitySystemWorker, type EntitySystemWorkerScope } from './create-entity-system-worker';
+import type { ComponentMap, WorkerComponentDefinitionMap } from '../../component-definition';
 import type {
 	EntityWorkerSystemCallbacks, EntityWorkerSystemInitWorld, EntityWorkerSystemWorld, EntityQueryComponents, EntityUpdateComponents,
 	EntityUpdateFunction, EntityRemovedFunction, EntityQueryChangedFunction,
@@ -15,6 +15,7 @@ export type WorkerSystemRunFunction<
 	init?: WorkerSystemInitFunction<C, W, D>
 	queryChanged?: EntityQueryChangedFunction<C, W>
 	entityRemoved?: EntityRemovedFunction<C, W>
+	requiresHeap?: boolean
 };
 // No entities argument: a WorkerSystem has no main query.
 export type WorkerSystemInitFunction<
@@ -42,16 +43,26 @@ export function toEntityUpdateFunction<
 	if(run.entityRemoved) {
 		updateFunction.entityRemoved = run.entityRemoved;
 	}
+	updateFunction.requiresHeap = run.requiresHeap;
 
 	return updateFunction;
 }
 
-// Worker entry helper for a WorkerSystem (mirrors createEntitySystemWorker). Pass the component registry only for a
-// worker that creates entities.
+// Worker entry helper for a WorkerSystem (mirrors createEntitySystemWorker). Pass the component definitions only for a
+// worker that creates entities or adds components.
 export default function createSystemWorker<
 	C extends ComponentMap,
 	W extends EntityWorkerSystemWorld = EntityWorkerSystemWorld,
 	D = unknown,
->(scope: EntitySystemWorkerScope, runFunction: WorkerSystemRunFunction<C, W, D>, definitions?: ComponentDefinitionMap) {
+>(scope: EntitySystemWorkerScope, runFunction: WorkerSystemRunFunction<C, W, D>, definitions?: WorkerComponentDefinitionMap) {
 	createEntitySystemWorker(scope, toEntityUpdateFunction(runFunction), definitions);
+}
+
+// Mirrors createReadOnlyEntitySystemWorker.
+export function createReadOnlySystemWorker<
+	C extends ComponentMap,
+	W extends EntityWorkerSystemWorld = EntityWorkerSystemWorld,
+	D = unknown,
+>(scope: EntitySystemWorkerScope, runFunction: WorkerSystemRunFunction<C, W, D>) {
+	createReadOnlyEntitySystemWorker(scope, toEntityUpdateFunction(runFunction));
 }

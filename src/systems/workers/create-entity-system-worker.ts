@@ -1,20 +1,16 @@
-import MemoryHeap from '@daneren2005/shared-memory-objects/memory-heap';
-import type AllocatedMemory from '@daneren2005/shared-memory-objects/allocated-memory';
 import type EntitySystemWorkerMessage from './entity-system-worker-message';
 import type { EntityEvent, SystemEvents, WorkerRunError } from './entity-system-worker-message';
-import ConstantStringCache from '../../constant-string-cache';
-import MemoryComponent from '../../memory-component';
-import SharedRandom, { RANDOM_STATE_LENGTH } from '../../shared-random';
 import type { ComponentMap, WorkerComponentDefinitionMap } from '../../component-definition';
 import type {
 	EntityWorkerSystemCallbacks, EntityWorkerSystemWorld, EntityQueryComponents, EntityUpdateComponents,
 	EntityUpdateFunction, QueryDelta, WorkerComponentChange, WorkerCreatedEntity,
 } from '../entity-worker-system';
-import { buildWorkerComponent, buildWorkerEntity, type FactoryConfigs} from '../../actions/build-worker-entity';
-import type { WorkerEntityClassRegistry } from '../../entity-class';
 import QueryMembership from './query-membership';
 import EntityWorkBatchState from './entity-work-batch';
 import { expandPackedAdded } from './packed-membership';
+import HeapWorkerMemory from './heap-worker-memory';
+import ViewWorkerMemory from './view-worker-memory';
+import type { WorkerMemory } from './worker-memory';
 
 // The slice of the worker global scope createEntitySystemWorker touches. Passing `self` explicitly (rather than
 // using the global) lets runners like @vitest/web-worker, which inject `self` as a module local, drive it.
@@ -24,12 +20,35 @@ export interface EntitySystemWorkerScope {
 	addEventListener?(type: 'unhandledrejection', listener: (event: PromiseRejectionEvent) => void): void
 }
 
+// Worker entry helper. Pass the component definitions only for a worker that creates entities or adds components.
 export default function createEntitySystemWorker<
 	C extends ComponentMap,
 	T extends EntityUpdateComponents<C>,
 	W extends EntityWorkerSystemWorld = EntityWorkerSystemWorld,
 	D = unknown,
 >(scope: EntitySystemWorkerScope, updateFunction: EntityUpdateFunction<C, T, W, D>, definitions?: WorkerComponentDefinitionMap) {
+	runEntitySystemWorker(scope, updateFunction, new HeapWorkerMemory(scope, definitions));
+}
+
+// For a worker that only reads shared memory: no world.heap or world.allocate, and none of the allocator in its bundle.
+export function createReadOnlyEntitySystemWorker<
+	C extends ComponentMap,
+	T extends EntityUpdateComponents<C>,
+	W extends EntityWorkerSystemWorld = EntityWorkerSystemWorld,
+	D = unknown,
+>(scope: EntitySystemWorkerScope, updateFunction: EntityUpdateFunction<C, T, W, D>) {
+	if(updateFunction.requiresHeap) {
+		throw new Error('This update function requires the heap: start its worker with createEntitySystemWorker');
+	}
+	runEntitySystemWorker(scope, updateFunction, new ViewWorkerMemory());
+}
+
+export function runEntitySystemWorker<
+	C extends ComponentMap,
+	T extends EntityUpdateComponents<C>,
+	W extends EntityWorkerSystemWorld = EntityWorkerSystemWorld,
+	D = unknown,
+>(scope: EntitySystemWorkerScope, updateFunction: EntityUpdateFunction<C, T, W, D>, memory: WorkerMemory) {
 	scope.addEventListener?.('unhandledrejection', event => {
 		const reason: unknown = event.reason;
 		// Copy error details without a potentially uncloneable rejection reason or cause.
@@ -56,18 +75,7 @@ export default function createEntitySystemWorker<
 	};
 	// What updateFunction.init returned: persistent state (e.g. a seeded RNG) merged onto `world` each run.
 	let worldExtension: Partial<W> | undefined;
-	let heap: MemoryHeap | undefined;
-	let stringCache: ConstantStringCache | undefined;
-	// Reconstructed pool handles over the world's shared state, plus the factory templates - for off-thread entity
-	// allocation. `definitions` (passed by the game's worker entry) supplies each component's toBlock/loadProperties.
-	let pools: { [name: string]: MemoryComponent } = {};
-	let eidCounter: AllocatedMemory | undefined;
-	// Placeholder until load ships the world's shared state.
-	let random = new SharedRandom(new Uint32Array(RANDOM_STATE_LENGTH));
-	let factoryConfigs: FactoryConfigs | undefined;
-	let factoryClasses: WorkerEntityClassRegistry | undefined;
-	let addsComponents = false;
-	const getString = (pointer: number): string => stringCache?.getString(pointer) ?? '';
+	const getString = (pointer: number): string => memory.getString(pointer) ?? '';
 
 	scope.onmessage = function(e) {
 		const message = e.data as EntitySystemWorkerMessage<W, D>;
@@ -77,39 +85,17 @@ export default function createEntitySystemWorker<
 				type: 'init-complete',
 			});
 		} else if(message.type === 'load') {
-			if(message.heap) {
-				heap = new MemoryHeap(message.heap);
-				stringCache = new ConstantStringCache(heap);
-				// Report any buffer this worker grows (while allocating off-thread) back to the main thread, which adopts
-				// it and fans it out to sibling workers.
-				heap.addOnGrowBufferHandlers(buffer => postMessageTyped(scope, { type: 'grow-buffer-from-worker', buffer }));
-			}
-			if(heap && message.sharedMemory) {
-				pools = {};
-				for(const name of Object.keys(message.sharedMemory.components)) {
-					pools[name] = MemoryComponent.fromSharedMemory(heap, message.sharedMemory.components[name]);
-				}
-				eidCounter = heap.getSharedAlloc(message.sharedMemory.eidCounter);
-				random = SharedRandom.fromSharedMemory(heap, message.sharedMemory.random);
-			}
-			factoryConfigs = message.factoryConfigs;
-			factoryClasses = message.factoryClasses;
-			addsComponents = !!message.addsComponents;
-			expandPackedAdded(message.entities, pools);
-			Object.values(message.queries).forEach(delta => expandPackedAdded(delta, pools));
+			memory.load(message);
+			expandPackedAdded(message.entities, memory.pools);
+			Object.values(message.queries).forEach(delta => expandPackedAdded(delta, memory.pools));
 			entities.apply(message.entities as QueryDelta<T>);
 			const queries = applyQueryDeltas(message.queries);
-			worldExtension = updateFunction.init?.({ gameTime: message.gameTime, getString, heap, random },message.data, entities.entries, queries) ?? undefined;
+			worldExtension = updateFunction.init?.({ gameTime: message.gameTime, getString, heap: memory.heap, random: memory.random }, message.data, entities.entries, queries) ?? undefined;
 			postMessageTyped(scope, {
 				type: 'loaded',
 			});
 		} else if(message.type === 'grow-buffer') {
-			// Never replace a buffer this worker already holds: the main thread fans a worker-grown buffer back out to
-			// every worker (including the one that grew it), and overwriting our own live MemoryBuffer would discard its
-			// allocation bookkeeping. The SharedArrayBuffer at that position is already the same one.
-			if(heap && heap.buffers[message.buffer.bufferPosition] === undefined) {
-				heap.addSharedBuffer(message.buffer);
-			}
+			memory.addSharedBuffer(message.buffer);
 		} else if(message.type === 'reset') {
 			workState.clear();
 			// Drop the persistent lists so a reused world starts empty; worldExtension is refreshed by the next load.
@@ -124,21 +110,9 @@ export default function createEntitySystemWorker<
 				Object.assign(message.world, worldExtension);
 			}
 			message.world.getString = getString;
-			message.world.heap = heap;
-			message.world.random = random;
-			const allocator = {
-				allocateEid: () => eidCounter ? Atomics.add(eidCounter.data, 0, 1) + 1 : 0,
-				allocateComponentBlock: (name: string, values: Array<number>) => pools[name].create(values),
-			};
-			message.world.allocate = allocator;
-			// Only a system registered with createsEntities (factoryConfigs shipped) whose worker entry passed the
-			// component definitions can create entities from a config.
-			if(factoryConfigs && definitions) {
-				message.world.buildEntityDescriptor = config => buildWorkerEntity(config, factoryConfigs!, definitions, allocator, factoryClasses);
-			}
-			if(addsComponents && definitions) {
-				message.world.buildComponentDescriptor = (name, config) => buildWorkerComponent(name, config, definitions, allocator);
-			}
+			message.world.heap = memory.heap;
+			message.world.random = memory.random;
+			memory.prepareRun?.(message.world);
 			const start = performance.now();
 			let entityEvents: Array<EntityEvent> = [];
 			let systemEvents: SystemEvents = {};

@@ -654,6 +654,9 @@ export type EntityUpdateFunction<
 	preBatch?: EntityUpdatePreRunFunction<C, T, W>
 	entityRemoved?: EntityRemovedFunction<C, W>
 	init?: EntityUpdateInitFunction<W, D, C, T>
+	// Set on an update that uses world.heap or world.allocate, so starting it with createReadOnlyEntitySystemWorker
+	// fails at startup instead of quietly running without them.
+	requiresHeap?: boolean
 };
 // Runs after the load's membership is applied, so `entities`/`queries` already hold every loaded entity.
 export type EntityUpdateInitFunction<
@@ -723,10 +726,11 @@ export interface EntityWorkerSystemWorld {
 	getString(pointer: number): string
 	// The reconstructed heap (real worker) or the shared main-thread heap (fallback), injected each run so an
 	// update function can rebuild heap-backed structures (a SharedMap/SharedList) from a pointer in a component
-	// block. Undefined only before the first run.
+	// block. Undefined before the first run and in workers started with createReadOnlyEntitySystemWorker.
 	heap?: MemoryHeap
 	// The world's shared seeded RNG; use instead of Math.random so saves can restore it.
 	random: SharedRandom
+	// Absent in workers started with createReadOnlyEntitySystemWorker.
 	allocate?: WorkerAllocator
 	// Injected each run on a system registered with createsEntities: builds a WorkerCreatedEntity descriptor from a
 	// factory config (merges the type's template, allocates + writes each component's block). Drives createEntityWorker.

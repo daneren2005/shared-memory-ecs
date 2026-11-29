@@ -32,7 +32,7 @@ Run type-check and lint after every edit (AGENTS.md).
 | `world.ts` | `BaseWorld<R,C,Cfg,E>`: owns the heap, constant strings, registry pools, atomic eid counter, typed entity Map, systems, clocks, lifecycle, and deferred frees. Selects a readonly scheduler at construction and delegates dispatch after preparing memory. `E` defaults to `BaseEntity<C,Cfg>` and can be a registered wrapper union. `adoptEntity()` validates a worker descriptor, asks the factory for its class wrapper, attaches its blocks, and queues cleanup on failure. Buffer-growth events keep worker heaps synchronized. |
 | `entity.ts` | `BaseEntity<C,Cfg>`: immutable eid plus `id`/`type`/`dead` accessors and a component bag; load/save/deferred load, component attach/remove/mutation, and teardown. A factory class wrapper supplies a shared allowed-component set; normal load, deferred load, direct attachment, and worker adoption enforce it. Attached components cache their block views, and teardown defers block/free-hook work safely. |
 | `entity-component.ts` | The always-present four-slot `entity` component (`dead`, `isStatic`, immutable `type`, immutable `class`), all worker-visible. Type and class are pointers to interned `ConstantString`s. Exports `DEAD_INDEX`, `STATIC_INDEX`, `TYPE_INDEX`, `CLASS_INDEX`, and `entityDefinition`. Save persists type; class is recovered from that type's template. |
-| `constant-string-cache.ts` | `ConstantStringCache`: interns immutable strings (from `@daneren2005/shared-memory-objects`'s `ConstantString`) in the heap and resolves a stored pointer back to its string. `getOrCreate(value)` dedupes so identical values share one allocation; `getString(pointer)` is a Map hit before rebuilding from memory. The main thread creates+interns (`world.constantStrings`); each worker reconstructs its own cache over the same buffers to resolve pointers. |
+| `constant-string-cache.ts` | `ConstantStringCache`: interns immutable strings (from `@daneren2005/shared-memory-objects`'s `ConstantString`) in the heap and resolves a stored pointer back to its string. `getOrCreate(value)` dedupes so identical values share one allocation; `getString(pointer)` is a Map hit before rebuilding from memory. The main thread creates+interns (`world.constantStrings`); each worker reconstructs its own cache over the same buffers to resolve pointers (a read-only worker decodes with `readConstantString` instead). |
 | `shared-random.ts` | `SharedRandom`: lock-free Philox4x32-10 over a 4-slot heap `Uint32Array` (53-bit seed low/high as the key, 64-bit position low/high as the counter). Each draw `Atomics.add`s the position and encrypts it, so concurrent draws never share a counter; one block yields `uint32()` or a 53-bit `next()`. `getState`/`setState` (`{ seed, position }`, position optional) for saves. World owns one (`world.random`), seeded on every `load()`; workers rebuild it from `WorldSharedMemory.random`. |
 | `entity-class.ts` | Entity-class constructor/definition types plus `defineEntityClasses`/`defineEntityConfigs` inference helpers. A class maps to one wrapper constructor and an allowed component-key tuple; scoped template config types derive from those definitions. Worker metadata contains component names only, never constructors. |
 | `entity-compression.ts` | Save compression: `EntityCompressor`/`compressEntities` pack flat configs that fit a definition (`int`/`uint` with optional step/decimals/offset, `boolean`, bit-exact `float32`, and length-prefixed `string`) into JSON-safe base-45 varint strings, and `decompressEntity`/`decompressEntities` expand them. Configs that don't fit stay objects. Each type gets the next key; a definition listing `types` shares one property list across consecutive keys, stored once under its first key. Only the used definitions are bundled in the save as `entityDefinitions`. Decoding resolves shared definitions to a per-key map, cached per definitions object. |
@@ -90,8 +90,11 @@ entity pass and does not expose this option. Unsliced defaults are unchanged.
 
 | File | Responsibility |
 | --- | --- |
-| `workers/create-entity-system-worker.ts` | `createEntitySystemWorker(self, updateFn, registry?)` — worker entry helper. Pass the component registry only for a worker that creates entities or adds components (gives it each `toBlock`). |
-| `workers/create-system-worker.ts` | `createSystemWorker(self, runFn, registry?)` — worker entry helper for a `WorkerSystem`; wraps the single run function via `toEntityUpdateFunction` (run fn → `preRun`) and delegates to `createEntitySystemWorker`. Also the home of the `WorkerSystemRunFunction` type. Worker-safe (no main-thread system imports), so it stays in the `/worker` bundle. |
+| `workers/create-entity-system-worker.ts` | `createEntitySystemWorker(self, updateFn, registry?)` — worker entry helper over `HeapWorkerMemory`. Pass the component registry only for a worker that creates entities or adds components (gives it each `toBlock`). `createReadOnlyEntitySystemWorker(self, updateFn)` runs over `ViewWorkerMemory` instead and throws for an update marked `requiresHeap`. Both run the shared `runEntitySystemWorker(scope, updateFn, memory)` loop; with `sideEffects: false` a worker bundles only the memory its helper uses. |
+| `workers/worker-memory.ts` | `WorkerMemory` contract: how the runner loads shared memory, resolves blocks/strings/the RNG, adopts grown buffers, and (optionally) adds allocation hooks to a run's world. |
+| `workers/view-worker-memory.ts` | `ViewWorkerMemory` (read-only helpers): blocks via `SharedPoolView`, strings via `readConstantString`, the RNG over a `MemoryView` of the buffers. No `MemoryHeap`, pools' allocator, or `ConstantString`; `world.heap`/`allocate` stay undefined. |
+| `workers/heap-worker-memory.ts` | `HeapWorkerMemory` (default helpers): rebuilds the full `MemoryHeap`, `MemoryComponent` pools and eid counter, reports buffers it grows back to the main thread, and injects `allocate` plus, with the registry, `buildEntityDescriptor`/`buildComponentDescriptor`. |
+| `workers/create-system-worker.ts` | `createSystemWorker(self, runFn, registry?)` / `createReadOnlySystemWorker(self, runFn)` — worker entry helper for a `WorkerSystem`; wraps the single run function via `toEntityUpdateFunction` (run fn → `preRun`) and delegates to `createEntitySystemWorker`. Also the home of the `WorkerSystemRunFunction` type. Worker-safe (no main-thread system imports), so it stays in the `/worker` bundle. |
 | `workers/entity-system-web-worker.ts` | Main-thread side of the worker (message plumbing). |
 | `workers/entity-system-worker-message.ts` | Message + `EntityEvent`/`SystemEvents` types across the boundary. |
 | `workers/query-membership.ts` | `QueryMembership`: a worker-side query list kept from run deltas with a persistent eid index, so a delta costs only its own size. Removal swaps the last member into the gap, so member order is not kept across removals; `entries` is one array for its whole life. |
@@ -222,8 +225,8 @@ entity pass and does not expose this option. Unsliced defaults are unchanged.
 - **Constant strings (entity identity):** `entity.type` and `entity.class` are interned once per distinct value
   into the heap as immutable, lockless `ConstantString`s, and the entity block stores only their pointers at
   `TYPE_INDEX`/`CLASS_INDEX`. N entities of one type or class share one allocation. A real worker gets the heap's
-  `SharedArrayBuffer`s in its `load` message (`heap: this.world.heap.getSharedMemory()`), rebuilds a `MemoryHeap`
-  + its own `ConstantStringCache`, and exposes `world.getString(pointer)` (injected before every run) so update
+  `SharedArrayBuffer`s in its `load` message (`heap: this.world.heap.getSharedMemory()`), wraps them in a read-only
+  `MemoryHeap` + its own `ConstantStringCache` (a read-only worker wraps them in a `MemoryView` instead), and exposes `world.getString(pointer)` (injected before every run) so update
   functions resolve `components.entity[TYPE_INDEX]` back to the string — a pointer→string Map hit before ever
   touching memory. `world.load()` also pre-interns every configured type and registered class name (deduped), so a
   worker can resolve known identity values even when no currently-loaded entity uses them. `world.load()`'s re-`finishLoading`
@@ -231,8 +234,10 @@ entity pass and does not expose this option. Unsliced defaults are unchanged.
   still resolve. The main-thread fallback
   (`EntitySystemWebWorker`) shares the world's cache directly and ignores both the shipped heap and `grow-buffer`.
 - **Off-thread allocation foundation:** the `load` message also ships `sharedMemory` (`getSharedComponentMemory()`):
-  one `SharedPoolMemory` per component + the eid counter's and `SharedRandom`'s `SharedAllocatedMemory`. A real worker reconstructs a
-  `name → MemoryComponent` registry over the same pools and injects a `world.allocate` (`WorkerAllocator`) each run:
+  one `SharedPoolMemory` per component + the eid counter's and `SharedRandom`'s `SharedAllocatedMemory`. A real worker
+  reconstructs a `name → MemoryComponent` registry over the same pools and injects a
+  `world.allocate` (`WorkerAllocator`) each run (a read-only worker reads the pools through `SharedPoolView`s and injects
+  nothing):
   `allocateEid()` (heap atomic) and `allocateComponentBlock(name, values)` (pushes into the shared pool). The fallback
   mirrors this over `world.registry`/`allocateEid` directly. When a worker's allocation grows the heap, it posts
   `grow-buffer-from-worker`; `EntityWorkerSystem` forwards it to `world.addGrownBuffer`, which adopts the buffer and
@@ -268,8 +273,8 @@ entity pass and does not expose this option. Unsliced defaults are unchanged.
   re-allocated (a component's own extra allocations, if any, live in `attach`, so they happen the same way whether
   loaded or adopted). It then `addEntity`s the entity so it joins systems via
   `entity-added` for subsequent dispatches. Two opt-ins gate it: the system's boolean or component-list `createsEntities` (ships the factory
-  configs and serializable class allowlists to its worker on load) and the worker entry passing the component
-  registry to `createEntitySystemWorker` (so the worker has each `toBlock`). Runs identically on the main-thread
+  configs and serializable class allowlists to its worker on load) and the worker entry passing
+  passing the component registry to `createEntitySystemWorker` (so the worker has each `toBlock`). Runs identically on the main-thread
   fallback. The descriptor returns the template-derived class key; `world.adoptEntity` asks the main-thread factory
   for that wrapper, validates its component indexes against the allowlist, and attaches without reallocation.
 - **Worker update-function hooks:** besides the per-entity body, an `updateFunction` may carry `init`,
