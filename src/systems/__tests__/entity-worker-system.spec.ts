@@ -361,6 +361,18 @@ describe.each(MODES)('entity-worker-system (%s)', (mode) => {
 			expect(seen.get(miner.eid)).toEqual('Miner');
 		});
 
+		// Games add some systems only once a session needs them, long after the world loaded.
+		it('ships the heap and loaded entities to a system added after load', async () => {
+			await world.load({ entities: [{ type: 'Space Ship', maxHealth: 10 }, { type: 'Miner', maxHealth: 10 }] });
+			let system = useSystem(world.addSystem(new TypeReadSystem(world, mode)));
+			await system.init();
+
+			let seen: Array<string> = [];
+			listOf(world.entities).forEach(entity => entity.on(TYPE_READ_EVENT, (type: string) => seen.push(type)));
+			system.run(16);
+			await vi.waitFor(() => expect(seen.sort()).toEqual(['Miner', 'Space Ship']));
+		});
+
 		it('draws from the world\'s shared random stream', async () => {
 			let system = useSystem(new RandomSystem(world, mode));
 			await initSystem(system);

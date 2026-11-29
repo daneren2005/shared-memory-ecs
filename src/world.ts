@@ -615,14 +615,16 @@ export default class BaseWorld<
 		this.systems.push(system);
 		this.scheduler.systemAdded?.(this, system);
 		this.emit('system-added', system);
+		// load() already handed its entities to the other systems, so a late worker would never get the heap or them.
+		if(!this.pristine && !this.isLoading) {
+			void system.finishLoading();
+		}
 		return system;
 	}
 	addSystemIfNotExists(system: System<C>) {
 		let index = this.systems.findIndex(otherSystem => system.name === otherSystem.name);
 		if(index === -1) {
-			this.systems.push(system);
-			this.scheduler.systemAdded?.(this, system);
-			this.emit('system-added', system);
+			this.addSystem(system);
 		}
 	}
 	removeSystem(name: string) {
