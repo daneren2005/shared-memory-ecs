@@ -37,6 +37,10 @@ interface SystemTiming {
 	pendingEvents: number
 	// -1 when no run is being dispatched.
 	eventStart: number
+	// Last completed figures, held so a system that runs less often than the window doesn't read as zero between runs.
+	lastRun: TimingStats
+	lastEvents: TimingStats
+	lastSampleTick: number
 	onRunFinished: (runTime: number, batch?: Pick<EntityWorkBatch, 'first' | 'last'>) => void
 	onEventsFinished: (runTime: number, batch?: Pick<EntityWorkBatch, 'first' | 'last'>) => void
 }
@@ -83,6 +87,7 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 
 	private readonly autoUpdate: boolean;
 	private ticks = 0;
+	private totalTicks = 0;
 	private updateStart = 0;
 	private updateTimes: Array<number> = [];
 	private systemTimings = new Map<string, SystemTiming>();
@@ -112,6 +117,8 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 		this.systemTimings.forEach(timing => {
 			timing.run = [];
 			timing.events = [];
+			timing.lastRun = { ...EMPTY_TIMING };
+			timing.lastEvents = { ...EMPTY_TIMING };
 			timing.eventStart = -1;
 			timing.pendingRun = 0;
 			timing.pendingEvents = 0;
@@ -149,6 +156,7 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 		this.updateTimes.push(performance.now() - this.updateStart);
 
 		this.ticks += elapsedTime;
+		this.totalTicks += elapsedTime;
 		if(this.autoUpdate && this.ticks >= this.ticksBetweenUpdates) {
 			this.flush();
 		}
@@ -173,6 +181,9 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 			run: [],
 			events: [],
 			eventStart: -1,
+			lastRun: { ...EMPTY_TIMING },
+			lastEvents: { ...EMPTY_TIMING },
+			lastSampleTick: 0,
 			pendingRun: 0,
 			pendingEvents: 0,
 			onRunFinished: (runTime, batch) => {
@@ -184,6 +195,7 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 				if(!batch || batch.last) {
 					timing.run.push(timing.pendingRun);
 					timing.pendingRun = 0;
+					timing.lastSampleTick = this.totalTicks;
 				}
 				timing.eventStart = performance.now();
 			},
@@ -224,10 +236,27 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 
 		const systems = this.world.systems.map(system => {
 			const timing = this.systemTimings.get(system.name);
+			if(!timing) {
+				return { name: system.name, run: { ...EMPTY_TIMING }, events: { ...EMPTY_TIMING } };
+			}
+
+			if(timing.run.length) {
+				timing.lastRun = summarize(timing.run);
+			}
+			if(timing.events.length) {
+				timing.lastEvents = summarize(timing.events);
+			}
+			// Two missed intervals means the system stopped running rather than is between runs.
+			const holdTicks = 2 * Math.max(system.deltaBetweenRuns, this.ticksBetweenUpdates);
+			if(this.totalTicks - timing.lastSampleTick > holdTicks) {
+				timing.lastRun = { ...EMPTY_TIMING };
+				timing.lastEvents = { ...EMPTY_TIMING };
+			}
+
 			return {
 				name: system.name,
-				run: summarize(timing?.run ?? []),
-				events: summarize(timing?.events ?? []),
+				run: { ...timing.lastRun },
+				events: { ...timing.lastEvents },
 			};
 		});
 

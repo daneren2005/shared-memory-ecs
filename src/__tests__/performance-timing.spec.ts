@@ -38,7 +38,8 @@ describe('performance timing', () => {
 		stats = timing.flush();
 		expect(stats.systems[0].run).toEqual({ avg: 12, min: 12, max: 12, samples: 1 });
 		expect(stats.systems[0].events).toEqual({ avg: 6, min: 6, max: 6, samples: 1 });
-		expect(stats.events).toEqual(stats.systems[0].events);
+		// `other` didn't run this window, so its held figures still count.
+		expect(stats.events).toEqual({ avg: 8, min: 8, max: 8, samples: 2 });
 
 		emitRun(world, 'batched', 8, 4, { first: true, last: false });
 		emitRun(world, 'batched', 2, 1, { first: false, last: true });
@@ -92,10 +93,50 @@ describe('performance timing', () => {
 		world.update(1_000);
 		const paused = timing.flush();
 		expect(paused.update).toEqual({ avg: 0, min: 0, max: 0, samples: 0 });
-		expect(paused.systems[0].run.samples).toBe(0);
-		expect(paused.events.samples).toBe(0);
+		expect(paused.systems[0].run).toEqual(first.systems[0].run);
+		expect(paused.events).toEqual(first.events);
 		expect(updated).toHaveBeenCalledTimes(2);
 		expect(first.update.max).toBe(6);
+	});
+
+	it('holds the last run of a slow system until it runs again', () => {
+		const world = createTestWorld();
+		world.addSystem(new NoopSystem(world, 'slow', 5_000));
+		const timing = new PerformanceTiming(world, { autoUpdate: false });
+
+		emitRun(world, 'slow', 7, 3);
+		clock = [0, 0];
+		world.update(1_000);
+		expect(timing.flush().systems[0].run).toEqual({ avg: 7, min: 7, max: 7, samples: 1 });
+		for(let i = 0; i < 4; i++) {
+			clock = [0, 0];
+			world.update(1_000);
+			const stats = timing.flush();
+			expect(stats.systems[0].run.avg).toBe(7);
+			expect(stats.systems[0].events.avg).toBe(3);
+		}
+
+		emitRun(world, 'slow', 9, 1);
+		clock = [0, 0];
+		world.update(1_000);
+		expect(timing.flush().systems[0].run).toEqual({ avg: 9, min: 9, max: 9, samples: 1 });
+	});
+
+	it('drops held figures once a system misses two intervals', () => {
+		const world = createTestWorld();
+		world.addSystem(new NoopSystem(world, 'slow', 2_000));
+		const timing = new PerformanceTiming(world, { autoUpdate: false });
+
+		emitRun(world, 'slow', 7, 3);
+		clock = [0, 0];
+		world.update(4_000);
+		expect(timing.flush().systems[0].run.avg).toBe(7);
+
+		clock = [0, 0];
+		world.update(1);
+		const stats = timing.flush();
+		expect(stats.systems[0].run).toEqual({ avg: 0, min: 0, max: 0, samples: 0 });
+		expect(stats.systems[0].events).toEqual({ avg: 0, min: 0, max: 0, samples: 0 });
 	});
 
 	it('does not publish a manual snapshot after destruction', () => {
@@ -284,8 +325,8 @@ function emitRun(world: TestWorld, name: string, runTime: number, eventTime: num
 }
 
 class NoopSystem extends System<Components> {
-	constructor(world: TestWorld, name: string) {
-		super(world, { name });
+	constructor(world: TestWorld, name: string, deltaBetweenRuns = 0) {
+		super(world, { name, deltaBetweenRuns });
 	}
 
 	run() {}
