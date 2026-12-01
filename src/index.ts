@@ -11,6 +11,7 @@ export type {
 } from './entity-compression';
 export { default as DefaultScheduler } from './scheduling/default-scheduler';
 export { default as ConflictScheduler } from './scheduling/conflict-scheduler';
+export { assignStaggeredPhases } from './scheduling/stagger';
 export type { ConflictSchedule } from './scheduling/conflict-scheduler';
 export type { Scheduler, SchedulerContext, SchedulerEffects, SchedulerUpdateResult } from './scheduling/scheduler';
 export { default as BaseEntity } from './entity';

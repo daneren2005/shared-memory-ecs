@@ -22,6 +22,7 @@ import { entityDefinition, type EntityComponent } from './entity-component';
 import EntityFactory from './entity-factory';
 import { decompressEntityConfig, type CompressedEntities } from './entity-compression';
 import DefaultScheduler from './scheduling/default-scheduler';
+import { assignStaggeredPhases } from './scheduling/stagger';
 import SharedRandom, { RANDOM_STATE_LENGTH, randomSeed, type RandomConfig } from './shared-random';
 import type { Scheduler, SchedulerUpdateResult } from './scheduling/scheduler';
 
@@ -58,6 +59,9 @@ export interface WorldOptions<
 	heapSize?: number
 	factory?: EntityFactory<C, Cfg, E>
 	scheduler?: Scheduler<C>
+	// Spreads timestepped systems across slots of this size so related periods don't come due together. Roughly
+	// one frame of game time at the speed that matters; systems with a period of one slot or less stay unphased.
+	staggerSlotMs?: number
 }
 
 export interface WorldConfig<Cfg = any> {
@@ -151,13 +155,15 @@ export default class BaseWorld<
 	private activeFreeBuffer: ComponentFreeBuffer<C> = { frees: [], waitingSystems: new Set(), waitElapsed: 0 };
 	private nextFreeBuffer: ComponentFreeBuffer<C> = { frees: [], waitingSystems: new Set(), waitElapsed: 0 };
 	private clearing = false;
+	private readonly staggerSlotMs: number | undefined;
 
 	// The entity component is added automatically, so it must not be part of the passed registry.
 	constructor(registry: R, options: WorldOptions<C, Cfg, E> = {}) {
 		super();
 
 		this.scheduler = options.scheduler ?? new DefaultScheduler<C>();
-		this.heap = new MemoryHeap({ bufferSize: options.heapSize ?? DEFAULT_HEAP_SIZE });
+		this.staggerSlotMs = options.staggerSlotMs;
+		this.heap =new MemoryHeap({ bufferSize: options.heapSize ?? DEFAULT_HEAP_SIZE });
 		this.constantStrings = new ConstantStringCache(this.heap);
 		this.eidCounter = this.heap.allocUI32(1);
 		this.randomMemory = this.heap.allocUI32(RANDOM_STATE_LENGTH);
@@ -414,6 +420,7 @@ export default class BaseWorld<
 		this.gameTime = config.gameTime ?? 0;
 		this.playerTime = config.playerTime ?? 0;
 		this.timeScale = config.timeScale ?? 1;
+		systems.forEach(system => system.alignToPhase());
 
 		// EntityWorkerSystem re-sends its init data here.
 		const workers: Array<Promise<void>> = [];
@@ -613,6 +620,7 @@ export default class BaseWorld<
 
 	addSystem<T extends System<C>>(system: T): T {
 		this.systems.push(system);
+		this.restagger();
 		this.scheduler.systemAdded?.(this, system);
 		this.emit('system-added', system);
 		// load() already handed its entities to the other systems, so a late worker would never get the heap or them.
@@ -620,6 +628,18 @@ export default class BaseWorld<
 			void system.finishLoading();
 		}
 		return system;
+	}
+	// Only systems whose placement changed are realigned, so ones already mid-period keep their timing.
+	private restagger() {
+		if(this.staggerSlotMs === undefined) {
+			return;
+		}
+		for(const [system, phase] of assignStaggeredPhases(this.systems, this.staggerSlotMs)) {
+			if(system.phase !== phase) {
+				system.phase = phase;
+				system.alignToPhase();
+			}
+		}
 	}
 	addSystemIfNotExists(system: System<C>) {
 		let index = this.systems.findIndex(otherSystem => system.name === otherSystem.name);
@@ -631,6 +651,7 @@ export default class BaseWorld<
 		let index = this.systems.findIndex(system => system.name === name);
 		if(index !== -1) {
 			const [system] = this.systems.splice(index, 1);
+			this.restagger();
 			this.scheduler.systemRemoved?.(this, system);
 			this.emit('system-removed', system);
 			if(this.activeFreeBuffer.waitingSystems.delete(system) && this.activeFreeBuffer.waitingSystems.size === 0) {

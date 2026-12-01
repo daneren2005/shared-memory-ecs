@@ -10,6 +10,9 @@ export default abstract class System<C extends ComponentMap = ComponentMap> exte
 	currentDelta: number = 0;
 	deltaBetweenRuns: number;
 	firstRun: boolean;
+	// Offset (ms) into each period at which the system comes due; undefined runs relative to when it was added.
+	phase: number | undefined;
+	readonly configuredPhase: number | undefined;
 	readonly reads?: ReadonlyArray<PropertyKey>;
 	readonly writes?: ReadonlyArray<PropertyKey>;
 	private readonly exclusive: boolean;
@@ -26,12 +29,24 @@ export default abstract class System<C extends ComponentMap = ComponentMap> exte
 
 		this.deltaBetweenRuns = options.deltaBetweenRuns ?? 0;
 		this.firstRun = options.firstRun !== undefined ? options.firstRun : false;
+		this.configuredPhase = options.phase;
+		this.phase = options.phase;
+		this.alignToPhase();
 	}
 
 	init(): void | Promise<void> {}
 
 	clear() {
 		this.currentDelta = 0;
+		this.alignToPhase();
+	}
+	// Derived from gameTime rather than kept as state, so the offset survives a load at any gameTime.
+	alignToPhase() {
+		if(this.phase === undefined || this.deltaBetweenRuns <= 0) {
+			return;
+		}
+		const sincePhase = (this.world.gameTime - this.phase) % this.deltaBetweenRuns;
+		this.currentDelta = sincePhase < 0 ? sincePhase + this.deltaBetweenRuns : sincePhase;
 	}
 	// Called once the world's entities all exist: the point a system hands its startup data off (see EntityWorkerSystem).
 	finishLoading(): void | Promise<void> {}
@@ -145,6 +160,8 @@ export interface SystemConfig<C extends ComponentMap = ComponentMap> {
 	name: string
 	deltaBetweenRuns?: number
 	firstRun?: boolean
+	// Pins the system to this offset (ms) within its period; WorldOptions.staggerSlotMs places the rest around it.
+	phase?: number
 	reads?: ReadonlyArray<keyof C>
 	writes?: ReadonlyArray<keyof C>
 	exclusive?: boolean
