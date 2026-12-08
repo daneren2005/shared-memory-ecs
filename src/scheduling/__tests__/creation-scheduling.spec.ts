@@ -35,8 +35,8 @@ class Reader extends System<Components> {
 	}
 }
 
-function createWorld(): TestWorld {
-	return new BaseWorld(registry, { scheduler: new ConflictScheduler<Components>(), heapSize: 4 * 1024 * 1024 });
+function createWorld(scheduler = new ConflictScheduler<Components>()): TestWorld {
+	return new BaseWorld(registry, { scheduler, heapSize: 4 * 1024 * 1024 });
 }
 
 function fallbackCreator(world: TestWorld, name = 'Creator', createsEntities: EntityWorkerSystemConfig<Components, {}>['createsEntities'] = ['health'], reads: ReadonlyArray<keyof Components> = []) {
@@ -291,7 +291,8 @@ describe('conflict scheduler entity creation', () => {
 	});
 
 	it.each(['main', 'named', 'entity'] as const)('allows a %s query to run before a creator missing one of its requirements publishes', async kind => {
-		const world = createWorld();
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const existing = world.loadEntity({ maxHealth: 10, speed: 1 });
 		const blocker = world.addSystem(new Reader(world, { name: 'Blocker', reads: ['health'], writes: [] }, true));
 		const creator = fallbackCreator(world);
@@ -324,7 +325,6 @@ describe('conflict scheduler entity creation', () => {
 			expect(creator.descriptors).toHaveLength(1);
 			expect(world.entities.size).toBe(1);
 			expect(seen).toEqual([existing.eid]);
-			const scheduler = world.scheduler as ConflictScheduler<Components>;
 			expect(scheduler.schedule.batches[0].map(system => system.name)).toContain('QueryReader');
 			blocker.complete();
 			await creator.system.waitForRunToComplete();

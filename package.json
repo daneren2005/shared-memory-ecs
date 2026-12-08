@@ -63,18 +63,18 @@
 	},
 	"devDependencies": {
 		"@semantic-release/git": "^11.0.1",
-		"@stylistic/eslint-plugin": "^5.10.0",
-		"@types/node": "^26.6.6",
-		"@vitest/web-worker": "^5.0.5",
+		"@stylistic/eslint-plugin": "^6.0.1",
+		"@types/node": "^26.6.11",
+		"@vitest/web-worker": "^5.1.2",
 		"cross-env": "^10.1.0",
 		"husky": "^9.1.7",
-		"lint-staged": "^17.6.0",
-		"oxlint": "^1.90.0",
-		"oxlint-tsgolint": "^7.0.2005",
+		"lint-staged": "^17.6.2",
+		"oxlint": "^1.95.0",
+		"oxlint-tsgolint": "^7.0.2009",
 		"semantic-release": "^25.0.9",
 		"typescript": "^7.0.2",
-		"vite": "^8.3.5",
-		"vitest": "^5.0.5"
+		"vite": "^8.4.0",
+		"vitest": "^5.1.2"
 	},
 	"peerDependencies": {
 		"@daneren2005/shared-memory-objects": "^1.6.4"

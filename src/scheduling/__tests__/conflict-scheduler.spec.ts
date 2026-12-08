@@ -55,14 +55,14 @@ class SlicedRecordingSystem extends IterableSystem<Components, number> {
 	}
 }
 
-function createWorld(): TestWorld {
-	return new BaseWorld(registry, { scheduler: new ConflictScheduler<Components>() });
+function createWorld(scheduler = new ConflictScheduler<Components>()): TestWorld {
+	return new BaseWorld(registry, { scheduler });
 }
 
 describe('conflict scheduler', () => {
 	it('compiles frozen batches and their execution order before the first update', () => {
-		const world = createWorld();
-		const scheduler = world.scheduler as ConflictScheduler<Components>;
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const reader = world.addSystem(new RecordingSystem(world, { name: 'Reader', reads: ['health'], writes: [] }));
 		const writer = world.addSystem(new RecordingSystem(world, { name: 'Writer', reads: [], writes: ['health'] }));
 		const later = world.addSystem(new RecordingSystem(world, { name: 'Later', reads: ['health'], writes: [] }));
@@ -77,8 +77,8 @@ describe('conflict scheduler', () => {
 	});
 
 	it('reuses the compiled schedule across updates and queued passes', async () => {
-		const world = createWorld();
-		const scheduler = world.scheduler as ConflictScheduler<Components>;
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const writer = world.addSystem(new RecordingSystem(world, { name: 'Writer', reads: [], writes: ['health'] }, true));
 		const reader = world.addSystem(new RecordingSystem(world, { name: 'Reader', reads: ['health'], writes: [] }));
 		const schedule = scheduler.schedule;
@@ -222,8 +222,8 @@ describe('conflict scheduler', () => {
 	});
 
 	it('preserves outstanding access reservations when metadata changes before another update', async () => {
-		const world = createWorld();
-		const scheduler = world.scheduler as ConflictScheduler<Components>;
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const writes: Array<keyof Components> = ['health'];
 		const writer = world.addSystem(new RecordingSystem(world, { name: 'Writer', reads: [], writes }, true));
 		world.update(16);
@@ -283,8 +283,8 @@ describe('conflict scheduler', () => {
 	});
 
 	it('rebuilds on membership changes and explicitly rebuilds changed declarations', () => {
-		const world = createWorld();
-		const scheduler = world.scheduler as ConflictScheduler<Components>;
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const writes: Array<keyof Components> = ['health'];
 		const first = world.addSystem(new RecordingSystem(world, { name: 'First', reads: [], writes }));
 		const second = world.addSystem(new RecordingSystem(world, { name: 'Second', reads: ['movement'], writes: [] }));
@@ -299,8 +299,8 @@ describe('conflict scheduler', () => {
 	});
 
 	it('keeps an active pass on its original schedule when membership changes', async () => {
-		const world = createWorld();
-		const scheduler = world.scheduler as ConflictScheduler<Components>;
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const writer = world.addSystem(new RecordingSystem(world, { name: 'Writer', reads: [], writes: ['health'] }, true));
 		const reader = world.addSystem(new RecordingSystem(world, { name: 'Reader', reads: ['health'], writes: [] }));
 		const original = scheduler.schedule;
@@ -594,15 +594,15 @@ describe('conflict scheduler', () => {
 	});
 
 	it('schedules an addsComponents list as writes ordered against readers and exclusions of those components', () => {
-		const world = createWorld();
-		const scheduler = world.scheduler as ConflictScheduler<Components>;
+		const scheduler = new ConflictScheduler<Components>();
+		const world = createWorld(scheduler);
 		const adder = world.addSystem(new (class extends EntityWorkerSystem<Components, {}> {})(world, {
 			name: 'Adder', required: ['neighbors'], writes: [], addsComponents: ['health'], forceMainThread: true,
 			updateFunction: () => {}, getWorker: () => {
 				throw new Error('fallback');
 			},
 		}));
-		const query = (name: string, options: Pick<EntityWorkerSystemConfig<Components, {}>, 'required' | 'not'>) =>
+		const query = (name: string, options: Pick<EntityWorkerSystemConfig<Components, {}>, 'required' | 'not'>): System<Components> =>
 			world.addSystem(new (class extends EntityWorkerSystem<Components, {}> {})(world, {
 				name, ...options, writes: [], forceMainThread: true,
 				updateFunction: () => {}, getWorker: () => {
@@ -950,8 +950,8 @@ describe('conflict scheduler', () => {
 });
 
 it.each([false, true])('publishes directly requested worker effects unless reset (reset=%s)', reset => {
-	const world = createWorld();
-	const scheduler = world.scheduler as ConflictScheduler<Components>;
+	const scheduler = new ConflictScheduler<Components>();
+	const world = createWorld(scheduler);
 	const system = world.addSystem(new RecordingSystem(world, { name: 'Requested', reads: [], writes: [] }));
 	const receive = scheduler.prepareEffects(world, system);
 	const effects = { apply: vi.fn<() => void>(), discard: vi.fn<() => void>() };
