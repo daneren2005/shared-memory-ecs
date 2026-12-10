@@ -850,6 +850,7 @@ describe.each(MODES)('entity-worker-system (%s)', (mode) => {
 
 describe('worker startup failures', () => {
 	let system: StubSystem;
+	let systemErrors: Array<SystemError>;
 	beforeEach(() => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const worker: Pick<Worker, 'onmessage' | 'onerror' | 'onmessageerror' | 'postMessage' | 'terminate'> = {
@@ -859,7 +860,10 @@ describe('worker startup failures', () => {
 			postMessage: vi.fn<(message: unknown) => void>(),
 			terminate: vi.fn<() => void>(),
 		};
-		system = new StubSystem(createTestWorld(), 'worker', { required: [], getWorker: () => worker as Worker });
+		const world = createTestWorld();
+		systemErrors = [];
+		world.on('system-error', (error: SystemError) => systemErrors.push(error));
+		system = new StubSystem(world, 'worker', { required: [], getWorker: () => worker as Worker });
 	});
 	afterEach(() => {
 		system.destroy();
@@ -901,10 +905,10 @@ describe('worker startup failures', () => {
 			expect(forwarded.error.stack).toBe(reason.stack);
 			expect(forwarded.error.cause).toBeUndefined();
 		}
-		expect(console.error).toHaveBeenCalledWith(
-			expect.objectContaining({ message: 'Worker StubSystem had an unhandled promise rejection', cause: expect.objectContaining({ message }) }),
-			expect.objectContaining({ message }),
-		);
+		expect(systemErrors).toEqual([{ system: 'StubSystem', error: expect.objectContaining({ message }), entityId: undefined, phase: 'unhandledRejection' }]);
+		if(reason instanceof Error) {
+			expect(systemErrors[0].error.stack).toBe(reason.stack);
+		}
 		if(timing === 'after init') {
 			expect(system.init()).toBeUndefined();
 		} else {
@@ -931,7 +935,61 @@ describe('worker startup failures', () => {
 
 		await expect(promise ?? system.init()).rejects.toThrow('Worker StubSystem failed to load');
 		await expect(system.init()).rejects.toThrow('Worker StubSystem failed to load');
-		expect(console.error).toHaveBeenCalledWith(expect.objectContaining({ message: 'Worker StubSystem failed to load', cause: event }), event);
+		const expected = type === 'error' ? 'Missing dependency' : 'Worker StubSystem could not deserialize a message';
+		expect(systemErrors).toEqual([{ system: 'StubSystem', error: expect.objectContaining({ message: expected }), entityId: undefined, phase: 'workerError' }]);
+	});
+	it.each([
+		[{ message: 'Unexpected token', filename: 'https://game.test/assets/js/workers/fire.js', lineno: 3, colno: 14 }, 'Unexpected token', 'https://game.test/assets/js/workers/fire.js:3:14'],
+		[{}, 'Worker StubSystem failed to load', undefined],
+	])('rebuilds an error with a stack from an ErrorEvent without one: %o', (fields, message, frame) => {
+		(system.worker as Worker).onerror?.(Object.assign(new Event('error'), { error: null }, fields) as ErrorEvent);
+
+		expect(systemErrors[0].error.message).toBe(message);
+		if(frame) {
+			expect(systemErrors[0].error.stack).toBe(`Error: ${message}\n    at ${frame}`);
+		}
+	});
+});
+
+describe('worker message failures', () => {
+	let system: StubSystem;
+	let scope: EntitySystemWorkerScope;
+	let systemErrors: Array<SystemError>;
+	beforeEach(() => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const worker: Pick<Worker, 'onmessage' | 'onerror' | 'onmessageerror' | 'postMessage' | 'terminate'> = {
+			onmessage: null,
+			onerror: null,
+			onmessageerror: null,
+			postMessage: vi.fn<(message: unknown) => void>(message => scope.onmessage?.(new MessageEvent('message', { data: message }))),
+			terminate: vi.fn<() => void>(),
+		};
+		scope = {
+			onmessage: null,
+			postMessage: data => (system.worker as Worker).onmessage?.(new MessageEvent('message', { data: structuredClone(data) })),
+		};
+		const world = createTestWorld();
+		systemErrors = [];
+		world.on('system-error', (error: SystemError) => systemErrors.push(error));
+		system = new StubSystem(world, 'worker', { required: [], getWorker: () => worker as Worker });
+	});
+	afterEach(() => {
+		system.destroy();
+		vi.restoreAllMocks();
+	});
+
+	it('rejects loading and emits the worker error when load throws', async() => {
+		const failure = new RangeError('Bad init data', { cause: () => {} });
+		const init = vi.fn<() => void>(() => {
+			throw failure;
+		});
+		createEntitySystemWorker<Components, {}>(scope, Object.assign(() => {}, { init }));
+
+		await expect(system.finishLoading()).rejects.toThrow('Bad init data');
+		expect(console.error).toHaveBeenCalled();
+		expect(systemErrors).toEqual([{
+			system: 'StubSystem', error: expect.objectContaining({ name: 'RangeError', message: 'Bad init data', stack: failure.stack }), entityId: undefined, phase: 'workerMessage',
+		}]);
 	});
 });
 
@@ -1134,3 +1192,19 @@ class ComponentChangeSystem extends EntityWorkerSystem<
 		};
 	}
 }
+
+describe('worker run crashes', () => {
+	it('replies with a failed run carrying the error instead of never completing', () => {
+		const posted: Array<EntitySystemWorkerMessage> = [];
+		const scope: EntitySystemWorkerScope = { onmessage: null, postMessage: message => posted.push(structuredClone(message)) };
+		createEntitySystemWorker<Components, {}>(scope, () => {});
+
+		// No entity delta, so the worker throws before reaching any user code.
+		scope.onmessage?.(new MessageEvent('message', { data: { type: 'run', generation: 4, world: {}, queries: {} } }));
+
+		expect(posted).toEqual([{
+			type: 'run-complete', generation: 4, runTime: 0, events: [], systemEvents: {}, created: [], componentChanges: [],
+			errors: [{ error: expect.any(TypeError), phase: 'run' }], workFailed: true,
+		}]);
+	});
+});

@@ -5,7 +5,7 @@ import type BaseEntity from '../entity';
 import type { BaseComponent, ComponentDefinitionMap, ComponentMap } from '../component-definition';
 import type { ComponentTypedArray } from '../memory-component';
 import type SharedRandom from '../shared-random';
-import System, { forEachInMatchingGroups, type EntityBatch, type SystemConfig } from './system';
+import System, { forEachInMatchingGroups, type EntityBatch, type SystemConfig, type SystemErrorPhase } from './system';
 import type EntitySystemWorkerMessage from './workers/entity-system-worker-message';
 import type { EntityWorkBatch, LoadQueryDelta } from './workers/entity-system-worker-message';
 import EntitySystemWebWorker from './workers/entity-system-web-worker';
@@ -32,7 +32,7 @@ export default abstract class EntityWorkerSystem<
 	private initialized = false;
 	private initPromise: PromiseWithResolvers<void> | null = null;
 	private initError: Error | null = null;
-	private loadingPromise: Resolvable | null = null;
+	private loadingPromise: PromiseWithResolvers<void> | null = null;
 	private runCompletePromise: Resolvable | null = null;
 	private isRunning = false;
 	private workPass: { entities: Array<BaseEntity<C>>, cursor: number, elapsedTime: number, gameTime: number } | undefined;
@@ -89,16 +89,17 @@ export default abstract class EntityWorkerSystem<
 	}
 
 	private initWorker() {
-		const onWorkerError = (error: Error) => {
-			console.error(error, error.cause);
+		// Emits the worker's own error, which carries the stack; init rejects with a wrapper naming the system.
+		const onWorkerError = (initError: Error, error: Error, phase: SystemErrorPhase) => {
+			this.onError(error, { phase });
 			if(!this.initialized) {
-				this.initError = error;
-				this.initPromise?.reject(error);
+				this.initError = initError;
+				this.initPromise?.reject(initError);
 			}
 		};
 		if(!(this.worker instanceof EntitySystemWebWorker)) {
 			const onErrorEvent = (event: ErrorEvent | MessageEvent) => {
-				onWorkerError(new Error(`Worker ${this.name} failed to load`, { cause: event }));
+				onWorkerError(new Error(`Worker ${this.name} failed to load`, { cause: event }), errorFromEvent(this.name, event), 'workerError');
 			};
 			this.worker.onerror = onErrorEvent;
 			this.worker.onmessageerror = onErrorEvent;
@@ -107,7 +108,13 @@ export default abstract class EntityWorkerSystem<
 		this.worker.onmessage = (e: MessageEvent) => {
 			let message = e.data as EntitySystemWorkerMessage;
 			if(message.type === 'unhandled-rejection') {
-				onWorkerError(new Error(`Worker ${this.name} had an unhandled promise rejection`, { cause: message.error }));
+				onWorkerError(new Error(`Worker ${this.name} had an unhandled promise rejection`, { cause: message.error }), message.error, 'unhandledRejection');
+			} else if(message.type === 'worker-error') {
+				this.onError(message.error, { phase: 'workerMessage' });
+				if(message.messageType === 'load') {
+					this.loadingPromise?.reject(message.error);
+					this.loadingPromise = null;
+				}
 			} else if(message.type === 'init-complete') {
 				this.initialized = true;
 				if(this.initPromise) {
@@ -282,12 +289,9 @@ export default abstract class EntityWorkerSystem<
 
 	// Sends the init data plus pending membership over, so the worker caches every loaded entity before reporting loaded
 	finishLoading(): Promise<void> {
-		let { promise, resolve } = Promise.withResolvers<void>();
 		// Assigned before posting: the main-thread fallback replies synchronously from inside postMessage.
-		this.loadingPromise = {
-			promise,
-			resolve,
-		};
+		this.loadingPromise = Promise.withResolvers<void>();
+		const { promise } = this.loadingPromise;
 
 		const transfer: Array<Transferable> = [];
 		const queries: { [key: string]: LoadQueryDelta<T> } = {};
@@ -632,6 +636,22 @@ export default abstract class EntityWorkerSystem<
 interface Resolvable {
 	promise: Promise<void>
 	resolve: (value: void | PromiseLike<void>) => void
+}
+
+// The main thread's ErrorEvent rarely carries the worker's Error, so rebuild one whose stack points at the failing line.
+function errorFromEvent(systemName: string, event: ErrorEvent | MessageEvent): Error {
+	if(event instanceof MessageEvent) {
+		return new Error(`Worker ${systemName} could not deserialize a message`);
+	}
+	if(event.error instanceof Error) {
+		return event.error;
+	}
+	// A worker script that fails to fetch fires a plain Event with none of ErrorEvent's fields.
+	const error = new Error(event.message || `Worker ${systemName} failed to load`);
+	if(event.filename) {
+		error.stack = `${error.name}: ${error.message}\n    at ${event.filename}:${event.lineno}:${event.colno}`;
+	}
+	return error;
 }
 
 export type EntityUpdateComponents<C extends ComponentMap = ComponentMap> = { [K in keyof C]?: ComponentTypedArray };

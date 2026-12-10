@@ -50,14 +50,7 @@ export function runEntitySystemWorker<
 	D = unknown,
 >(scope: EntitySystemWorkerScope, updateFunction: EntityUpdateFunction<C, T, W, D>, memory: WorkerMemory) {
 	scope.addEventListener?.('unhandledrejection', event => {
-		const reason: unknown = event.reason;
-		// Copy error details without a potentially uncloneable rejection reason or cause.
-		const error = new Error(reason instanceof Error ? reason.message : String(reason));
-		if(reason instanceof Error) {
-			error.name = reason.name;
-			error.stack = reason.stack;
-		}
-		postMessageTyped(scope, { type: 'unhandled-rejection', error });
+		postMessageTyped(scope, { type: 'unhandled-rejection', error: toCloneableError(event.reason) });
 	});
 
 	// Persistent lists, carried across runs and mutated by each run's delta.
@@ -77,9 +70,7 @@ export function runEntitySystemWorker<
 	let worldExtension: Partial<W> | undefined;
 	const getString = (pointer: number): string => memory.getString(pointer) ?? '';
 
-	scope.onmessage = function(e) {
-		const message = e.data as EntitySystemWorkerMessage<W, D>;
-
+	const handleMessage = (message: EntitySystemWorkerMessage<W, D>) => {
 		if(message.type === 'init') {
 			postMessageTyped(scope, {
 				type: 'init-complete',
@@ -226,8 +217,44 @@ export function runEntitySystemWorker<
 			});
 		}
 	};
+
+	// Uncaught, a throw here reaches the main thread as a stackless ErrorEvent and leaves it waiting on a reply forever.
+	scope.onmessage = function(e) {
+		const message = e.data as EntitySystemWorkerMessage<W, D>;
+		try {
+			handleMessage(message);
+		} catch(err) {
+			const error = toCloneableError(err);
+			if(message.type === 'run') {
+				workState.finish(message.workBatch, true);
+				postMessageTyped(scope, {
+					type: 'run-complete',
+					generation: message.generation,
+					runTime: 0,
+					events: [],
+					systemEvents: {},
+					created: [],
+					componentChanges: [],
+					errors: [{ error, phase: 'run' }],
+					workFailed: true,
+				});
+			} else {
+				postMessageTyped(scope, { type: 'worker-error', error, messageType: message.type });
+			}
+		}
+	};
 }
 
 function postMessageTyped(scope: EntitySystemWorkerScope, message: EntitySystemWorkerMessage) {
 	scope.postMessage(message);
+}
+
+// Keeps name, message and stack but drops anything structuredClone can't copy, such as a function in `cause`.
+function toCloneableError(reason: unknown): Error {
+	const error = new Error(reason instanceof Error ? reason.message : String(reason));
+	if(reason instanceof Error) {
+		error.name = reason.name;
+		error.stack = reason.stack;
+	}
+	return error;
 }

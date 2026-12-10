@@ -168,7 +168,10 @@ export interface SystemConfig<C extends ComponentMap = ComponentMap> {
 }
 
 // Which part of a run threw, for the `system-error` event.
-export type SystemErrorPhase = 'queryChanged' | 'preRun' | 'preBatch' | 'update' | 'entityRemoved' | 'run' | 'died';
+// workerError: the worker failed to load or threw outside a run; unhandledRejection: a promise in the worker rejected unhandled;
+// workerMessage: the worker threw while handling a non-run message such as load.
+export type SystemErrorPhase = 'queryChanged' | 'preRun' | 'preBatch' | 'update' | 'entityRemoved' | 'run' | 'died'
+	| 'workerError' | 'unhandledRejection' | 'workerMessage';
 export interface SystemError {
 	system: string
 	error: Error

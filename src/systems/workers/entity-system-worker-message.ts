@@ -12,6 +12,13 @@ interface UnhandledRejectionMessage {
 	error: Error
 }
 
+// The worker threw while handling a non-run message; a run that throws replies with a failed run-complete instead.
+interface WorkerErrorMessage {
+	type: 'worker-error'
+	error: Error
+	messageType: EntitySystemWorkerMessage['type']
+}
+
 interface InitCompleteMessage {
 	type: 'init-complete'
 }
@@ -97,7 +104,7 @@ export interface EntityEvent {
 // so the main thread logs it and emits `system-error`. Error is structured-cloneable across the worker boundary.
 export interface WorkerRunError {
 	error: Error
-	phase: 'queryChanged' | 'preRun' | 'preBatch' | 'update' | 'entityRemoved'
+	phase: 'queryChanged' | 'preRun' | 'preBatch' | 'update' | 'entityRemoved' | 'run'
 	entityId?: number
 }
 
@@ -119,6 +126,6 @@ interface EntityEventsMessage {
 }
 
 type EntitySystemWorkerMessage<W extends EntityWorkerSystemWorld = EntityWorkerSystemWorld, D = unknown> =
-	InitMessage | InitCompleteMessage | UnhandledRejectionMessage | LoadMessage<D> | LoadedMessage | ResetMessage
+	InitMessage | InitCompleteMessage | UnhandledRejectionMessage | WorkerErrorMessage | LoadMessage<D> | LoadedMessage | ResetMessage
 	| GrowBufferMessage | GrowBufferFromWorkerMessage | RunUpdateMessage<W> | EntityEventsMessage;
 export default EntitySystemWorkerMessage;

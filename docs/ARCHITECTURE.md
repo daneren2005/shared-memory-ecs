@@ -217,11 +217,15 @@ entity pass and does not expose this option. Unsliced defaults are unchanged.
   `yieldTo` whenever a slice runs over. `isLoading` makes `update()` a no-op until systems are joined. A later
   `load()`/`clear()`/`destroy()` aborts the active sliced load (`activeLoad`) and resets the loading flags; the aborted
   generator is dropped, never resumed, so its `finally` can't touch the newer load's flags.
-  Worker `error`/`messageerror` events log the system name and reject `init()` on startup failure, including
+  Worker `error`/`messageerror` events emit `system-error` (`phase: 'workerError'`, with an Error rebuilt from the
+  event whose stack points at the failing file and line) and reject `init()` on startup failure, including
   failures received before `init()` is called. `createEntitySystemWorker` also listens for worker-global
   `unhandledrejection` events (when the scope supports `addEventListener`) and forwards a cloneable Error in
-  an `unhandled-rejection` message. The main thread logs it with the system name and rejects pending startup.
-  Rejections after startup are logged; they do not settle loading or run-completion promises.
+  an `unhandled-rejection` message, emitted as `phase: 'unhandledRejection'`; it rejects pending startup, but later
+  rejections do not settle loading or run-completion promises. The worker's message handler is itself wrapped: a
+  throw outside user code during a run replies with a failed `run-complete` (`phase: 'run'`) so the system keeps
+  running, and any other message replies with `worker-error` (`phase: 'workerMessage'`), which also rejects
+  `finishLoading()` when it was the load. Emitted worker errors keep their original name, message and stack.
 - **Constant strings (entity identity):** `entity.type` and `entity.class` are interned once per distinct value
   into the heap as immutable, lockless `ConstantString`s, and the entity block stores only their pointers at
   `TYPE_INDEX`/`CLASS_INDEX`. N entities of one type or class share one allocation. A real worker gets the heap's
