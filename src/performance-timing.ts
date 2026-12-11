@@ -13,16 +13,30 @@ export interface TimingStats {
 	samples: number
 }
 
+// Busy time divided by wall-clock time, so 1 is one core fully used and 0.002 is 0.2% of a core.
+export interface SystemLoad {
+	run: number
+	events: number
+}
+
+export interface WorldLoad {
+	update: number
+	workers: number
+	events: number
+}
+
 export interface SystemTimingStats {
 	name: string
 	run: TimingStats
 	events: TimingStats
+	load: SystemLoad
 }
 
 export interface PerformanceStats {
 	update: TimingStats
 	systems: Array<SystemTimingStats>
 	events: TimingStats
+	load: WorldLoad
 }
 
 export interface PerformanceTimingOptions {
@@ -41,11 +55,19 @@ interface SystemTiming {
 	lastRun: TimingStats
 	lastEvents: TimingStats
 	lastSampleTick: number
+	// Busy time since `busySince` on the unpaused wall clock; closed into `load` at the first flush after a run lands.
+	busyRun: number
+	busyEvents: number
+	busySince: number
+	ranSinceFlush: boolean
+	load: SystemLoad
 	onRunFinished: (runTime: number, batch?: Pick<EntityWorkBatch, 'first' | 'last'>) => void
 	onEventsFinished: (runTime: number, batch?: Pick<EntityWorkBatch, 'first' | 'last'>) => void
 }
 
 const EMPTY_TIMING: TimingStats = { avg: 0, min: 0, max: 0, samples: 0 };
+const EMPTY_LOAD: SystemLoad = { run: 0, events: 0 };
+const EMPTY_WORLD_LOAD: WorldLoad = { update: 0, workers: 0, events: 0 };
 
 // An empty window reads as zeroes (not an infinite min) so a snapshot is always safe to render.
 function summarize(samples: Array<number>): TimingStats {
@@ -83,6 +105,7 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 		update: { ...EMPTY_TIMING },
 		systems: [],
 		events: { ...EMPTY_TIMING },
+		load: { ...EMPTY_WORLD_LOAD },
 	};
 
 	private readonly autoUpdate: boolean;
@@ -90,6 +113,10 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 	private totalTicks = 0;
 	private updateStart = 0;
 	private updateTimes: Array<number> = [];
+	// Wall time summed over gaps between consecutive unpaused updates, so time spent paused isn't counted as idle.
+	private activeWall = 0;
+	private windowStartWall = 0;
+	private lastFrameEnd = -1;
 	private systemTimings = new Map<string, SystemTiming>();
 	private destroyed = false;
 
@@ -114,6 +141,7 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 	reset() {
 		this.ticks = 0;
 		this.updateTimes = [];
+		this.windowStartWall = this.activeWall;
 		this.systemTimings.forEach(timing => {
 			timing.run = [];
 			timing.events = [];
@@ -122,11 +150,17 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 			timing.eventStart = -1;
 			timing.pendingRun = 0;
 			timing.pendingEvents = 0;
+			timing.busyRun = 0;
+			timing.busyEvents = 0;
+			timing.busySince = this.activeWall;
+			timing.ranSinceFlush = false;
+			timing.load = { ...EMPTY_LOAD };
 		});
 		this.stats = {
 			update: { ...EMPTY_TIMING },
 			systems: [],
 			events: { ...EMPTY_TIMING },
+			load: { ...EMPTY_WORLD_LOAD },
 		};
 	}
 
@@ -150,10 +184,16 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 
 	private onUpdateFinished = (elapsedTime: number) => {
 		if(this.world.paused) {
+			this.lastFrameEnd = -1;
 			return;
 		}
 
-		this.updateTimes.push(performance.now() - this.updateStart);
+		const now = performance.now();
+		this.updateTimes.push(now - this.updateStart);
+		if(this.lastFrameEnd >= 0) {
+			this.activeWall += now - this.lastFrameEnd;
+		}
+		this.lastFrameEnd = now;
 
 		this.ticks += elapsedTime;
 		this.totalTicks += elapsedTime;
@@ -186,12 +226,19 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 			lastSampleTick: 0,
 			pendingRun: 0,
 			pendingEvents: 0,
+			busyRun: 0,
+			busyEvents: 0,
+			busySince: this.activeWall,
+			ranSinceFlush: false,
+			load: { ...EMPTY_LOAD },
 			onRunFinished: (runTime, batch) => {
 				if(!batch || batch.first) {
 					timing.pendingRun = 0;
 					timing.pendingEvents = 0;
 				}
 				timing.pendingRun += runTime;
+				timing.busyRun += runTime;
+				timing.ranSinceFlush = true;
 				if(!batch || batch.last) {
 					timing.run.push(timing.pendingRun);
 					timing.pendingRun = 0;
@@ -204,7 +251,9 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 					return;
 				}
 
-				timing.pendingEvents += performance.now() - timing.eventStart;
+				const eventTime = performance.now() - timing.eventStart;
+				timing.pendingEvents += eventTime;
+				timing.busyEvents += eventTime;
 				if(!batch || batch.last) {
 					timing.events.push(timing.pendingEvents);
 					timing.pendingEvents = 0;
@@ -237,7 +286,7 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 		const systems = this.world.systems.map(system => {
 			const timing = this.systemTimings.get(system.name);
 			if(!timing) {
-				return { name: system.name, run: { ...EMPTY_TIMING }, events: { ...EMPTY_TIMING } };
+				return { name: system.name, run: { ...EMPTY_TIMING }, events: { ...EMPTY_TIMING }, load: { ...EMPTY_LOAD } };
 			}
 
 			if(timing.run.length) {
@@ -246,17 +295,28 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 			if(timing.events.length) {
 				timing.lastEvents = summarize(timing.events);
 			}
+			// Spanning back to the previous run spreads a slow system's cost over its whole interval, not one window.
+			const busyWall = this.activeWall - timing.busySince;
+			if(timing.ranSinceFlush && busyWall > 0) {
+				timing.load = { run: timing.busyRun / busyWall, events: timing.busyEvents / busyWall };
+				timing.busyRun = 0;
+				timing.busyEvents = 0;
+				timing.busySince = this.activeWall;
+				timing.ranSinceFlush = false;
+			}
 			// Two missed intervals means the system stopped running rather than is between runs.
 			const holdTicks = 2 * Math.max(system.deltaBetweenRuns, this.ticksBetweenUpdates);
 			if(this.totalTicks - timing.lastSampleTick > holdTicks) {
 				timing.lastRun = { ...EMPTY_TIMING };
 				timing.lastEvents = { ...EMPTY_TIMING };
+				timing.load = { ...EMPTY_LOAD };
 			}
 
 			return {
 				name: system.name,
 				run: { ...timing.lastRun },
 				events: { ...timing.lastEvents },
+				load: { ...timing.load },
 			};
 		});
 
@@ -268,14 +328,27 @@ export default class PerformanceTiming<C extends ComponentMap = ComponentMap> ex
 			events.samples += system.events.samples;
 		});
 
+		const windowWall = this.activeWall - this.windowStartWall;
+		const load: WorldLoad = {
+			update: windowWall > 0 ? this.updateTimes.reduce((total, time) => total + time, 0) / windowWall : 0,
+			workers: 0,
+			events: 0,
+		};
+		systems.forEach(system => {
+			load.workers += system.load.run;
+			load.events += system.load.events;
+		});
+
 		this.stats = {
 			update: summarize(this.updateTimes),
 			systems,
 			events,
+			load,
 		};
 
 		this.ticks = 0;
 		this.updateTimes = [];
+		this.windowStartWall = this.activeWall;
 		this.systemTimings.forEach(timing => {
 			timing.run = [];
 			timing.events = [];

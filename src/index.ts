@@ -46,6 +46,8 @@ export { default as PerformanceTiming, DEFAULT_TICKS_BETWEEN_UPDATES } from './p
 export type {
 	TimingStats,
 	SystemTimingStats,
+	SystemLoad,
+	WorldLoad,
 	PerformanceStats,
 	PerformanceTimingOptions,
 } from './performance-timing';

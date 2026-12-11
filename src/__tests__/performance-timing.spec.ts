@@ -221,11 +221,14 @@ describe('performance timing', () => {
 				name: 'first',
 				run: { avg: 3, min: 3, max: 3, samples: 1 },
 				events: { avg: 1, min: 1, max: 1, samples: 1 },
+				// One frame has no wall-clock span to divide by yet.
+				load: { run: 0, events: 0 },
 			},
 			{
 				name: 'second',
 				run: { avg: 5, min: 5, max: 5, samples: 1 },
 				events: { avg: 4, min: 4, max: 4, samples: 1 },
+				load: { run: 0, events: 0 },
 			},
 		]);
 		expect(timing.getSystemStats('second')?.run.avg).toEqual(5);
@@ -261,6 +264,7 @@ describe('performance timing', () => {
 			name: 'main-thread',
 			run: { avg: 0, min: 0, max: 0, samples: 0 },
 			events: { avg: 0, min: 0, max: 0, samples: 0 },
+			load: { run: 0, events: 0 },
 		}]);
 		expect(timing.stats.events).toEqual({ avg: 0, min: 0, max: 0, samples: 0 });
 	});
@@ -314,7 +318,67 @@ describe('performance timing', () => {
 		world.update(100);
 		expect(timing.stats.update).toEqual({ avg: 10, min: 9, max: 11, samples: 2 });
 	});
+
+	it('reports busy time as a fraction of the wall-clock window', () => {
+		const world = createTestWorld();
+		world.addSystem(new NoopSystem(world, 'every-frame'));
+		const timing = new PerformanceTiming(world, { autoUpdate: false });
+
+		frameEndingAt(world, 0, 4);
+		frameEndingAt(world, 500, 4);
+		frameEndingAt(world, 1_000, 4);
+		emitRun(world, 'every-frame', 8, 2);
+
+		const stats = timing.flush();
+		expect(stats.systems[0].load).toEqual({ run: 0.008, events: 0.002 });
+		expect(stats.load).toEqual({ update: 0.012, workers: 0.008, events: 0.002 });
+	});
+
+	it('spreads a slow system run over the wall time since its previous run', () => {
+		const world = createTestWorld();
+		world.addSystem(new NoopSystem(world, 'slow', 5_000));
+		const timing = new PerformanceTiming(world, { autoUpdate: false });
+
+		frameEndingAt(world, 0);
+		for(let second = 1; second < 5; second++) {
+			frameEndingAt(world, second * 1_000);
+			expect(timing.flush().systems[0].load.run).toBe(0);
+		}
+
+		frameEndingAt(world, 5_000);
+		emitRun(world, 'slow', 20, 5);
+		let stats = timing.flush();
+		expect(stats.systems[0].load).toEqual({ run: 0.004, events: 0.001 });
+		expect(stats.load.workers).toBe(0.004);
+
+		frameEndingAt(world, 6_000);
+		stats = timing.flush();
+		expect(stats.systems[0].load).toEqual({ run: 0.004, events: 0.001 });
+	});
+
+	it('does not count time spent paused as idle', () => {
+		const world = createTestWorld();
+		world.addSystem(new NoopSystem(world, 'every-frame'));
+		const timing = new PerformanceTiming(world, { autoUpdate: false });
+
+		frameEndingAt(world, 0);
+		frameEndingAt(world, 1_000);
+		world.pause();
+		clock = [3_000];
+		world.update(1_000);
+		world.resume();
+		frameEndingAt(world, 5_000);
+		frameEndingAt(world, 6_000);
+		emitRun(world, 'every-frame', 20, 0);
+
+		expect(timing.flush().systems[0].load.run).toBe(0.01);
+	});
 });
+
+function frameEndingAt(world: TestWorld, end: number, updateTime = 0) {
+	clock = [end - updateTime, end];
+	world.update(1_000);
+}
 
 // Fakes one worker run of `name` (taking `runTime`) whose events then take `eventTime`, via the same events
 // EntityWorkerSystem emits around a dispatch.

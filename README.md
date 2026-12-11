@@ -1064,6 +1064,13 @@ Every entry is an `{ avg, min, max, samples }` over the window just closed:
 - `stats.events` - every system's event handling added together. Workers finish on their own schedule rather
   than on a frame boundary, so there is no per-frame combined sample to take; these are the per-system figures
   summed at the end of the window, giving what a run of every system costs the main thread between them.
+- `stats.systems[].load` and `stats.load` - how much of a CPU core the work used: busy milliseconds divided by
+  wall-clock milliseconds, so `1` is one core fully used. A system taking 20 ms once a second reads `0.02`, and
+  one taking 8 ms every 16 ms frame reads `0.5`. A system's figure spans the wall time since its previous
+  completed run, so one that runs every five seconds has its cost spread over those five seconds and holds it
+  between runs. `stats.load.update` is `world.update` over the window, while `workers` and `events` sum every
+  system's `run` and `events` load. Main-thread work is roughly `update + events`; worker load can exceed `1`
+  when systems run in parallel. Wall time is measured between unpaused updates, so pauses don't read as idle.
 
 To coordinate reporting with an external clock, construct with `{ autoUpdate: false }` and call
 `timing.flush()` at each reporting boundary. It publishes and returns a snapshot of all collected update,
