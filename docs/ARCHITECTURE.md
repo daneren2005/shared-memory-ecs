@@ -21,6 +21,7 @@ from `src/worker.ts` (the `/worker` subpath).
 - `npm run bench` — reproducible Vitest benchmarks at 1k/10k/100k entities; set `ECS_BENCH_SIZES` to a comma-separated subset for a smoke run
 - `npm run build` — vite build + `.d.ts` emit
 - `npm run unpack-save -- <save.json> [--out <file>]` / `npm run pack-save -- ...` — expand a save's packed entity strings (keeping `entityDefinitions`) or re-pack them with its own definitions; overwrite in place by default
+The save commands run `scripts/pack-save.ts` and `scripts/unpack-save.ts` directly in Node or compile with scriptc. Both use `scripts/save-file.ts` for argument parsing and JSON I/O and `src/entity-compression.ts` for the save format.
 Run type-check and lint after every edit (AGENTS.md).
 
 ## Code map (`src/`)

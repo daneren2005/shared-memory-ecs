@@ -1085,6 +1085,24 @@ so far (worth doing after loading a new scene, when the samples either side are 
 
 ## Building
 
+### Save commands
+
+From the repository root, run `npm run unpack-save -- save.json --out expanded.json`
+or `npm run pack-save -- expanded.json --out packed.json`. Omit `--out` to update
+the input file in place.
+
+To build small standalone Windows executables with scriptc 0.5.2, put `scriptc`
+and `zig` on your PATH and run:
+
+```sh
+scriptc build scripts/unpack-save.ts -o unpack-save.exe
+scriptc build scripts/pack-save.ts -o pack-save.exe
+```
+
+Both executables accept the same filename and optional `--out` arguments. See the [compilation guide](docs/compiling.md) for toolchain setup, release verification, and measured size and speed.
+
+### Library build
+
 ```sh
 npm install
 npm run build      # emits dist/ (js + d.ts)

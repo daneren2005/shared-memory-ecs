@@ -38,7 +38,7 @@ const ABSENT = '!';
 const TERMINAL = '#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNO';
 const CONTINUATION = 'PQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}';
 
-// Char code → digit for TERMINAL, digit + BASE for CONTINUATION, -1 otherwise.
+// Char code â†’ digit for TERMINAL, digit + BASE for CONTINUATION, -1 otherwise.
 const DIGITS = new Int8Array(128).fill(-1);
 for(let i = 0; i < COMPRESSION_BASE; i++) {
 	DIGITS[TERMINAL.charCodeAt(i)] = i;
@@ -57,44 +57,44 @@ function encodeVarint(value: number): string {
 const FLOAT_BITS = new Float32Array(1);
 const UINT_BITS = new Uint32Array(FLOAT_BITS.buffer);
 
-// The field text for a value, or undefined when this property can't represent it exactly.
-function encodeField(property: CompressedEntityProperty, value: unknown): string | undefined {
+// Valid fields always encode at least one character, so an empty string signals failure.
+function encodeField(property: CompressedEntityProperty, value: unknown): string {
 	switch(property.type) {
 		case 'boolean':
-			return typeof value === 'boolean' ? TERMINAL[Number(value)] : undefined;
+			return typeof value === 'boolean' ? TERMINAL[Number(value)] : '';
 		case 'string':
 			if(value === null) {
 				return TERMINAL[0];
 			}
-			return typeof value === 'string' && value.length ? encodeVarint(value.length) + value : undefined;
+			return typeof value === 'string' && value.length ? encodeVarint(value.length) + value : '';
 		case 'float32':
 			if(typeof value !== 'number' || !Number.isFinite(value) || Math.fround(value) !== value) {
-				return undefined;
+				return '';
 			}
 			FLOAT_BITS[0] = value;
 			return encodeVarint(UINT_BITS[0]);
 		default: {
 			const stored = integerValue(property, value);
-			return stored === undefined ? undefined : encodeVarint(stored);
+			return stored < 0 ? '' : encodeVarint(stored);
 		}
 	}
 }
 
-function integerValue(property: CompressedEntityProperty, value: unknown): number | undefined {
+function integerValue(property: CompressedEntityProperty, value: unknown): number {
 	if(typeof value !== 'number') {
-		return undefined;
+		return -1;
 	}
 	const stored = Math.round((value - (property.offset ?? 0)) * 10 ** (property.decimals ?? 0) / (property.step ?? 1));
 	// Rejects anything that doesn't decode exactly, including values only near the step through floating point error.
 	if(!Number.isSafeInteger(stored) || scaled(property, stored) !== value) {
-		return undefined;
+		return -1;
 	}
 	if(property.type === 'uint') {
-		return stored >= 0 ? stored : undefined;
+		return stored >= 0 ? stored : -1;
 	}
 	// Zigzag so small negatives stay short.
 	const zigzag = stored >= 0 ? stored * 2 : -stored * 2 - 1;
-	return Number.isSafeInteger(zigzag) ? zigzag : undefined;
+	return Number.isSafeInteger(zigzag) ? zigzag : -1;
 }
 
 // Divides by a power of ten rather than multiplying by a fraction: 1234 / 100 is exactly 12.34, 1234 * 0.01 is not.
@@ -140,7 +140,7 @@ export class EntityCompressor {
 			const group: DefinitionGroup = {
 				key,
 				definition,
-				indices: new Map(definition.properties.map((property, index) => [property.name, index])),
+				indices: new Map(definition.properties.map((property, index): [string, number] => [property.name, index])),
 			};
 			for(const type of typesOf(definition)) {
 				if(this.encoders.has(type)) {
@@ -162,9 +162,12 @@ export class EntityCompressor {
 
 	// Returns the config unchanged when it carries anything its definition can't represent.
 	compress<Cfg extends CompressibleConfig>(config: Cfg): Cfg | string {
-		const encoder = config.type === undefined ? undefined : this.encoders.get(config.type);
-		const encoded = encoder && this.encode(encoder, config);
-		if(!encoder || encoded === undefined) {
+		const encoder = typeof config.type === 'string' ? this.encoders.get(config.type) : undefined;
+		if(!encoder) {
+			return config;
+		}
+		const encoded = this.encode(encoder, config);
+		if(encoded === '') {
 			return config;
 		}
 		this.used.add(encoder.group);
@@ -176,7 +179,7 @@ export class EntityCompressor {
 		return { entityDefinitions: this.entityDefinitions, entities: compressed };
 	}
 
-	private encode(encoder: DefinitionEncoder, config: CompressibleConfig): string | undefined {
+	private encode(encoder: DefinitionEncoder, config: Record<string, unknown>): string {
 		const fields: Array<string | undefined> = [];
 		for(const [name, value] of Object.entries(config)) {
 			if(name === 'type' || value === undefined) {
@@ -184,11 +187,11 @@ export class EntityCompressor {
 			}
 			const index = encoder.group.indices.get(name);
 			if(index === undefined) {
-				return undefined;
+				return '';
 			}
 			const field = encodeField(encoder.group.definition.properties[index], value);
-			if(field === undefined) {
-				return undefined;
+			if(field === '') {
+				return '';
 			}
 			fields[index] = field;
 		}
